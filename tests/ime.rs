@@ -1,0 +1,499 @@
+use mejiro_engine::{
+    ime::{SegmentKind, VerbClass, analyze},
+    *,
+};
+
+#[test]
+fn ba_and_naraba_preserve_explicit_sound_and_verb_routes() {
+    use SegmentKind::*;
+
+    let rules = RuleStore::default();
+    for (raw, reading, kind) in [
+        ("-TKNA", "ば", FixedKana),
+        ("N-TKN", "ならば", GeneralAbbreviation),
+        ("NA-TKNA", "なば", Sound),
+        ("NA-TKNA*", "どなりとばす", Verb),
+    ] {
+        let analysis = analyze(raw, State::default(), true, &rules).unwrap();
+        assert_eq!(analysis.canonical_text.as_str(), reading, "{raw}");
+        assert_eq!(analysis.segments()[0].kind, kind, "{raw}");
+    }
+}
+
+#[cfg(feature = "reverse")]
+#[test]
+fn reverse_finds_ba_and_naraba_strokes() {
+    use mejiro_engine::reverse::{Kind, lookup};
+
+    let rules = RuleStore::default();
+    for (reading, raw) in [("ば", "-TKNA"), ("ならば", "N-TKN")] {
+        let results = lookup(reading, &[], &rules).unwrap();
+        let candidate = results
+            .all
+            .iter()
+            .find(|candidate| candidate.strokes == raw)
+            .unwrap_or_else(|| panic!("{reading}: {:?}", results.all));
+        assert_eq!(candidate.stroke_count, 1);
+        assert_eq!(candidate.segments[0].kind, Kind::General);
+    }
+}
+
+#[test]
+fn four_ambiguous_sentences_keep_explicit_information() {
+    for (first, verb, particle, class) in [
+        ("KYI-TKA", "I-Kt", false, VerbClass::Iku),
+        ("KYI-t", "I-Kt", true, VerbClass::Iku),
+        ("KYI-TKA", "I-SKt", false, VerbClass::GodanW),
+        ("KYI-t", "I-SKt", true, VerbClass::GodanW),
+    ] {
+        let mut state = State::default();
+        let mut reading = String::new();
+        let mut particles = Vec::new();
+        let mut classes = Vec::new();
+        for raw in [first, "I-SYA", "t-", verb] {
+            let a = analyze(raw, state, true, &RuleStore::new()).unwrap();
+            for s in a.segments() {
+                if s.kind == SegmentKind::Particle {
+                    particles.push(a.canonical_text.as_str()[s.start..s.end].to_owned());
+                }
+                if let Some(v) = s.verb {
+                    classes.push(v.class.unwrap());
+                    assert_eq!(v.stem_bytes, Some(3));
+                }
+            }
+            reading.push_str(a.canonical_text.as_str());
+            state = a.translation.next;
+        }
+        assert_eq!(reading, "きょうはいしゃにいった");
+        assert_eq!(
+            particles,
+            if particle {
+                vec!["は", "に"]
+            } else {
+                vec!["に"]
+            }
+        );
+        assert_eq!(classes, vec![class]);
+    }
+}
+
+#[test]
+fn demonstrative_verb_shortcuts_are_fixed_kana_in_both_and_one_hand_modes() {
+    let rules = RuleStore::new();
+    for (keys, particle, expected) in [
+        ("SAU", "", "そうする"),
+        ("SAU", "ntk", "そして"),
+        ("SAU", "t", "そうした"),
+        ("SAU", "n", "そうしない"),
+        ("TNAU", "", "どうする"),
+        ("TNAU", "ntk", "どうして"),
+        ("TNAU", "t", "どうした"),
+    ] {
+        for (input_mode, stroke) in [
+            (InputMode::Both, format!("{keys}-{particle}*")),
+            (InputMode::Left, format!("#{keys}{particle}-")),
+            (InputMode::Right, format!("-{keys}{particle}*")),
+        ] {
+            let mut state = State::default();
+            state.input_mode = input_mode;
+            let analysis = analyze(&stroke, state, true, &rules).unwrap();
+            assert_eq!(
+                analysis.translation.output.text.as_str(),
+                expected,
+                "{stroke}"
+            );
+            assert_eq!(analysis.canonical_text.as_str(), expected, "{stroke}");
+            let [segment] = analysis.segments() else {
+                panic!("{stroke}: {:?}", analysis.segments());
+            };
+            assert_eq!(segment.kind, SegmentKind::FixedKana, "{stroke}");
+            assert_eq!(
+                (segment.start, segment.end),
+                (0, expected.len()),
+                "{stroke}"
+            );
+        }
+    }
+}
+
+#[test]
+fn demonstrative_suru_generated_by_iau_is_fixed_kana() {
+    let rules = RuleStore::new();
+    for (stroke, reading, kind) in [
+        ("KIAU-*", "こうする", SegmentKind::FixedKana),
+        ("KIAU-t*", "こうした", SegmentKind::FixedKana),
+        ("SIAU-*", "そうする", SegmentKind::FixedKana),
+        ("SIAU-ntk*", "そうして", SegmentKind::FixedKana),
+        ("TNIAU-*", "どうする", SegmentKind::FixedKana),
+        ("TNIAU-ntk*", "どうして", SegmentKind::FixedKana),
+        ("TNIAUn-*", "どうしている", SegmentKind::FixedKana),
+        (
+            "TNIAU-KAU*",
+            "どうしたこと",
+            SegmentKind::GeneralAbbreviation,
+        ),
+        ("TAU-SU*", "とする", SegmentKind::Verb),
+    ] {
+        let analysis = analyze(stroke, State::default(), true, &rules).unwrap();
+        assert_eq!(analysis.canonical_text.as_str(), reading, "{stroke}");
+        let [segment] = analysis.segments() else {
+            panic!("{stroke}: {:?}", analysis.segments());
+        };
+        assert_eq!(segment.kind, kind, "{stroke}");
+    }
+}
+
+#[test]
+fn observed_translation_preserves_existing_outputs_states_and_requests() {
+    let rules = RuleStore::new();
+    for input_mode in [InputMode::Both, InputMode::Left, InputMode::Right] {
+        for mode in [Mode::Kana, Mode::Romaji, Mode::Jis] {
+            for raw in [
+                "KA",
+                "KYI-t",
+                "I-SKt",
+                "K-",
+                "KAU-",
+                "k-k",
+                "n-*",
+                "#",
+                "-U",
+                "#-n",
+                "#STKNYIAUntk-",
+                "-STKNYIAUntk*",
+                "KAUntk*",
+                "-KAUntk*",
+                "#KAUntk-",
+                "TNt*",
+                "-TNt*",
+                "#TNt-",
+            ] {
+                let mut state = State::default();
+                state.input_mode = input_mode;
+                state.mode = mode;
+                let ordinary = translate_with_rules(raw, state, true, &rules);
+                let observed = analyze(raw, state, true, &rules);
+                match (ordinary, observed) {
+                    (Ok(t), Ok(a)) => {
+                        assert_eq!(t.next, a.translation.next, "{raw} {mode:?} {input_mode:?}");
+                        assert_eq!(t.request, a.translation.request);
+                        assert_eq!(t.output, a.translation.output);
+                        assert_eq!(t.dynamic_particle, a.translation.dynamic_particle);
+                    }
+                    (Err(e), Err(f)) => assert_eq!(e, f),
+                    (a, b) => panic!("{raw} {mode:?} {input_mode:?}: {a:?} vs {b:?}"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn canonical_reading_is_independent_of_output_encoding() {
+    for mode in [Mode::Kana, Mode::Romaji, Mode::Jis] {
+        let a = analyze(
+            "I-Kt",
+            {
+                let mut state = State::default();
+                state.mode = mode;
+                state
+            },
+            true,
+            &RuleStore::new(),
+        )
+        .unwrap();
+        assert_eq!(a.canonical_text.as_str(), "いった");
+        assert_eq!(a.segments()[0].verb.unwrap().class, Some(VerbClass::Iku));
+    }
+}
+
+#[test]
+fn grammar_branch_matrix_preserves_translation() {
+    let rules = RuleStore::new();
+    for mode in [InputMode::Both, InputMode::Left, InputMode::Right] {
+        for consonant in ["", "K", "S", "ST", "TK", "TN", "SK", "STN"] {
+            for vowel in ["", "A", "I", "IA", "U", "YI", "IU"] {
+                for particle in ["", "n", "t", "k", "nt", "nk", "tk", "ntk"] {
+                    for star in ["", "*"] {
+                        let raw = match mode {
+                            InputMode::Both => format!("I-{consonant}{vowel}{particle}{star}"),
+                            InputMode::Left if star == "*" => {
+                                format!("#{consonant}{vowel}{particle}-")
+                            }
+                            InputMode::Left => format!("{consonant}{vowel}{particle}"),
+                            InputMode::Right => format!("-{consonant}{vowel}{particle}{star}"),
+                        };
+                        let mut state = State::default();
+                        state.input_mode = mode;
+                        let t = translate_with_rules(&raw, state, true, &rules);
+                        let a = analyze(&raw, state, true, &rules);
+                        match (t, a) {
+                            (Ok(t), Ok(a)) => {
+                                assert_eq!(t.output, a.translation.output);
+                                assert_eq!(t.next, a.translation.next);
+                            }
+                            (Err(t), Err(a)) => assert_eq!(t, a),
+                            (t, a) => panic!("{mode:?} {raw}: {t:?} vs {a:?}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn abbreviation_predicates_keep_lexical_and_grammar_spans_separate() {
+    use SegmentKind::*;
+
+    let rules = RuleStore::default();
+    for (raw, expected) in [
+        (
+            "SK-TN",
+            &[("わけ", GeneralAbbreviation), ("です", Copula)][..],
+        ),
+        (
+            "T-TNt",
+            &[("ため", GeneralAbbreviation), ("でした", Copula)],
+        ),
+        ("T-TNA", &[("ただ", GeneralAbbreviation)]),
+        ("N-TN", &[("なん", GeneralAbbreviation), ("です", Copula)]),
+        ("Nn-TN", &[("なん", Particle), ("です", Copula)]),
+        ("NAn-TN", &[("なん", Sound), ("です", Copula)]),
+        ("n-TN", &[("ん", Particle), ("です", Copula)]),
+        ("-SN", &[("じゃない", Copula)]),
+        (
+            "SK-SNt",
+            &[("わけ", GeneralAbbreviation), ("じゃなかった", Copula)],
+        ),
+        (
+            "SK-SNk",
+            &[("わけ", GeneralAbbreviation), ("じゃなく", Copula)],
+        ),
+        (
+            "SNnt-TN",
+            &[
+                ("って", Particle),
+                ("かんじ", GeneralAbbreviation),
+                ("なん", Particle),
+                ("です", Copula),
+            ],
+        ),
+        (
+            "SKnk-SNtk",
+            &[
+                ("いう", Particle),
+                ("わけ", GeneralAbbreviation),
+                ("なん", Particle),
+                ("じゃない？", Copula),
+            ],
+        ),
+    ] {
+        let analysis = analyze(raw, State::default(), true, &rules).unwrap();
+        let text = analysis.canonical_text.as_str();
+        let actual: Vec<_> = analysis
+            .segments()
+            .iter()
+            .map(|span| (&text[span.start..span.end], span.kind))
+            .collect();
+        assert_eq!(actual, expected, "{raw}");
+    }
+}
+
+#[test]
+fn new_abbreviations_preserve_explicit_sound_and_verb_routes() {
+    use SegmentKind::*;
+
+    let rules = RuleStore::default();
+    for (raw, reading, kind) in [
+        ("K-STY", "くらい", GeneralAbbreviation),
+        ("KU-STY", "くらい", Sound),
+        ("KN-STY", "ぐらい", GeneralAbbreviation),
+        ("S-K", "しか", GeneralAbbreviation),
+        ("S-K*", "さく", Verb),
+        ("SA-K", "さく", Verb),
+        ("S-KI", "さき", GeneralAbbreviation),
+        ("S-ST", "すら", GeneralAbbreviation),
+        ("SA-STt", "さった", Verb),
+        ("K-SNI", "かんじ", GeneralAbbreviation),
+        ("KAn-SNI", "かんじ", Sound),
+        ("N-ST", "なら", GeneralAbbreviation),
+        ("N-ST*", "なる", Verb),
+        ("NA-ST", "なる", Verb),
+        ("NA-STt", "なった", Verb),
+        ("NA-STA", "なら", Sound),
+        ("N-STA", "ながら", GeneralAbbreviation),
+        ("T-TKN", "たとえば", GeneralAbbreviation),
+        ("T-TKNI", "たび", GeneralAbbreviation),
+        ("Tt-TKNt", "たとえばには", GeneralAbbreviation),
+        ("Y-ST", "より", GeneralAbbreviation),
+        ("YAU-ST", "よる", Verb),
+        ("SK-TA", "あたり", GeneralAbbreviation),
+        ("A-ST", "ある", Verb),
+        ("ST-IU", "っていう", GeneralAbbreviation),
+        ("ST-TI*", "ってきもち", GeneralAbbreviation),
+        ("STA-TI*", "らちる", Verb),
+        ("STIU-STN*", "るいする", Verb),
+        ("-KI*", "きる", Verb),
+        ("SK-KI*", "あのとき", GeneralAbbreviation),
+        ("STN-KI*", "とき", GeneralAbbreviation),
+        ("-SKNI*", "みる", Verb),
+        ("-SKNIU", "み", FixedKana),
+        ("-SKNI", "みる", Verb),
+        ("-SKNIAU", "め", FixedKana),
+        ("-SKNIA", "める", Verb),
+        ("-SKNIA*", "める", Verb),
+        ("-SKNIt*", "みた", Verb),
+        ("-SKNIt", "みた", Verb),
+        ("-It", "いた", Verb),
+        ("-NIAt", "ねた", Verb),
+        ("-NIAt*", "ねた", Verb),
+        ("-KI", "きる", Verb),
+        ("-SY", "しい", FixedKana),
+        ("-SI", "しく", FixedKana),
+        ("-SIU", "しく", FixedKana),
+        ("-SI*", "しる", Verb),
+        ("-SKIU", "い", FixedKana),
+        ("-SKI", "いる", Verb),
+        ("-SKI*", "いる", Verb),
+        ("SKI-", "うぃ", Sound),
+        ("SYt-", "しい", Sound),
+        ("-NIAU", "ね", FixedKana),
+        ("-NIA", "ねる", Verb),
+        ("-NYIA", "〈", CommandLiteral),
+        ("-NA", "「", CommandLiteral),
+        ("-NAU", "な", FixedKana),
+        ("STN-NAU*", "の", GeneralAbbreviation),
+        ("-STA", "ら", FixedKana),
+        ("-SA", "さ", FixedKana),
+        ("-YAU", "よ", FixedKana),
+        ("-STIU", "り", FixedKana),
+        ("-STI", "りる", Verb),
+        ("-STI*", "りる", Verb),
+        ("KA-STI*", "かりる", Verb),
+        ("TA-STI*", "たりる", Verb),
+        ("-NIA*", "ねる", Verb),
+        ("-YAU*", "よる", Verb),
+    ] {
+        let analysis = analyze(raw, State::default(), true, &rules).unwrap();
+        assert_eq!(analysis.canonical_text.as_str(), reading, "{raw}");
+        assert_eq!(analysis.segments()[0].kind, kind, "{raw}");
+    }
+}
+
+#[test]
+fn fixed_endings_take_particles_and_nominalized_copulas() {
+    use SegmentKind::*;
+
+    let rules = RuleStore::default();
+    for (raw, expected) in [
+        (
+            "k-SYt",
+            [("しい", FixedKana), ("のは", Particle)].as_slice(),
+        ),
+        ("k-SY", &[("しい", FixedKana), ("の", Particle)]),
+        ("k-SKIUt", &[("い", FixedKana), ("のは", Particle)]),
+        ("k-SKIUk", &[("い", FixedKana), ("のが", Particle)]),
+        ("-SYt", &[("しい", FixedKana), ("は", Particle)]),
+        ("k-SYnt", &[("しい", FixedKana), ("のは、", Particle)]),
+        ("-NIAUnt", &[("ね", FixedKana), ("。", Particle)]),
+        ("-SIUk", &[("しく", FixedKana), ("が", Particle)]),
+        ("-SItk", &[("しく", FixedKana), ("も", Particle)]),
+        ("-SIUtk", &[("しく", FixedKana), ("も", Particle)]),
+        ("-STIUt", &[("り", FixedKana), ("は", Particle)]),
+        (
+            "n-SY",
+            &[("しい", FixedKana), ("の", Particle), ("だ", Copula)],
+        ),
+        (
+            "-SYn",
+            &[("しい", FixedKana), ("の", Particle), ("である", Copula)],
+        ),
+        (
+            "n-SYn",
+            &[("しい", FixedKana), ("の", Particle), ("だった", Copula)],
+        ),
+        (
+            "n-SKNIAU",
+            &[("め", FixedKana), ("の", Particle), ("だ", Copula)],
+        ),
+    ] {
+        let analysis = analyze(raw, State::default(), true, &rules).unwrap();
+        assert!(analysis.translation.output.operations().is_empty(), "{raw}");
+        let text = analysis.canonical_text.as_str();
+        let actual: Vec<_> = analysis
+            .segments()
+            .iter()
+            .map(|span| (&text[span.start..span.end], span.kind))
+            .collect();
+        assert_eq!(actual, expected, "{raw}");
+    }
+}
+
+#[test]
+fn unassigned_right_hand_chords_stay_empty() {
+    for raw in ["-KAU", "-SKNYI", "-NYIAU"] {
+        let a = analyze(raw, State::default(), true, &RuleStore::default()).unwrap();
+        assert!(a.canonical_text.as_str().is_empty(), "{raw}");
+        assert!(a.segments().is_empty(), "{raw}");
+    }
+}
+
+#[cfg(feature = "reverse")]
+#[test]
+fn reverse_finds_new_abbreviations_predicates_and_fixed_endings() {
+    use mejiro_engine::reverse::{Kind, lookup};
+
+    let rules = RuleStore::default();
+    for (reading, raw) in [
+        ("けれど", "ST-TNAU"),
+        ("わけじゃない", "SK-SN"),
+        ("ね", "-NIAU"),
+        ("ね。", "-NIAUnt"),
+        ("しいの", "k-SY"),
+        ("しいのは", "k-SYt"),
+        ("しいのだ", "n-SY"),
+        ("い", "-SKIU"),
+        ("しく", "-SI"),
+        ("なら", "N-ST"),
+        ("たとえば", "T-TKN"),
+    ] {
+        let results = lookup(reading, &[], &rules).unwrap();
+        let candidate = results
+            .all
+            .iter()
+            .find(|candidate| candidate.strokes == raw)
+            .unwrap_or_else(|| panic!("{reading}: {:?}", results.all));
+        assert_eq!(candidate.stroke_count, 1);
+        assert_eq!(candidate.segments[0].kind, Kind::General);
+        if matches!(raw, "SK-SN" | "-NIAUnt" | "k-SY" | "k-SYt" | "n-SY") {
+            assert_eq!(
+                candidate.segments[0].end,
+                if raw == "-NIAUnt" { 1 } else { 2 }
+            );
+            assert_eq!(candidate.segments[1].kind, Kind::Particle);
+        }
+    }
+}
+
+#[test]
+fn adjective_endings_preserve_their_form_and_provenance() {
+    use mejiro_engine::ime::AdjectiveEnding::{Continuative, Plain};
+
+    let rules = RuleStore::default();
+    for (stroke, expected) in [
+        ("-SY", Some(Plain)),
+        ("-SKIU", Some(Plain)),
+        ("-SI", Some(Continuative)),
+        ("-SIUtk", Some(Continuative)),
+        ("-SYt", Some(Plain)),
+        ("-STIU", None),
+        ("-SKI", None),
+        ("SYt-", None),
+    ] {
+        let analysis = analyze(stroke, State::default(), true, &rules).unwrap();
+        assert_eq!(analysis.adjective_ending(0), expected, "{stroke}");
+        assert_eq!(analysis.adjective_ending(1), None, "{stroke}");
+        assert_eq!(analysis.adjective_ending(usize::MAX), None);
+    }
+}
