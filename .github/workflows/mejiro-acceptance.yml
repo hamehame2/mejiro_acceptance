@@ -16,47 +16,36 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust 1.88+
+      - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
       - name: Prepare Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Verify toolchain and dataset
+      - name: Verify inputs and toolchain
         run: |
           rustc --version
           cargo --version
           python tools/preflight.py
-      - name: Run Rust official tests
-        run: cargo test --offline --features reverse
-      - name: Build audit programs
-        run: cargo build --offline --release --bins
-      - name: Audit 257740 unique single conditions
+      - name: Compile Rust audit programs
+        run: cargo build --release --bins
+      - name: Run official Rust tests
+        run: cargo test --features reverse
+      - name: Run single-stroke audit
         run: |
           mkdir -p reports
           target/release/audit data/inputs_unique.tsv reports/results.csv
-      - name: Audit 52 command / control cases
-        if: always()
-        run: |
-          mkdir -p reports
-          target/release/audit_commands data/reserved_expected.tsv reports/command_results.csv
-      - name: Audit 14 official session cases
-        if: always()
-        run: |
-          mkdir -p reports
-          target/release/audit_session data/postfix_official.tsv reports/session_results.csv
-      - name: Verify exact condition coverage and all semantics
-        if: always()
+      - name: Run command and control audit
+        run: target/release/audit_commands data/reserved_expected.tsv reports/command_results.csv
+      - name: Run session audit
+        run: target/release/audit_session data/postfix_official.tsv reports/session_results.csv
+      - name: Verify all reports
         run: python tools/acceptance_gate.py reports/results.csv reports/command_results.csv reports/session_results.csv
-      - name: Upload audit reports even on failure
+      - name: Upload reports (also on failure)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mejiro-acceptance-results
-          path: |
-            reports/*.csv
-            reports/*.log
+          path: reports/*.csv
           if-no-files-found: warn
           retention-days: 30
