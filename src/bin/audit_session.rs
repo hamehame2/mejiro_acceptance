@@ -17,7 +17,7 @@ fn apply(text: &mut String, event: Event) -> Result<(), String> {
     Ok(())
 }
 fn execute(strokes: &str) -> Result<String,String> {
-    let mut session = Session::new();
+    let mut session: Session<20> = Session::new();
     session.set_postfix(true);
     let mut text = String::new();
     for stroke in strokes.split('/').map(str::trim) {
