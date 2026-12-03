@@ -1,4 +1,3 @@
-
 name: Mejiro Engine full acceptance
 
 on:
@@ -18,46 +17,35 @@ jobs:
   acceptance:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
-
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-
       - name: Prepare Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-
-      - name: Verify inputs and toolchain
-        run: |
-          rustc --version
-          cargo --version
-          python tools/preflight.py
-
-      - name: Compile Rust audit programs
+      - name: Preflight
+        run: python tools/preflight.py
+      - name: Build audit programs
         run: cargo build --release --bins
-
       - name: Run official Rust tests
         run: cargo test --features reverse
-
-      - name: Run single-stroke audit
+      - name: Audit singles (save report even when mismatches exist)
+        continue-on-error: true
         run: |
           mkdir -p reports
           target/release/audit data/inputs_unique.tsv reports/results.csv
-
-      - name: Run command and control audit
+      - name: Audit commands (save report even when mismatches exist)
+        continue-on-error: true
         run: target/release/audit_commands data/reserved_expected.tsv reports/command_results.csv
-
-      - name: Run session audit
+      - name: Audit sessions (save report even when mismatches exist)
+        continue-on-error: true
         run: target/release/audit_session data/postfix_official.tsv reports/session_results.csv
-
-      - name: Verify all reports
+      - name: Final strict verification
         run: python tools/acceptance_gate.py reports/results.csv reports/command_results.csv reports/session_results.csv
-
-      - name: Upload reports
+      - name: Upload all reports even on failure
         if: always()
         uses: actions/upload-artifact@v4
         with:
